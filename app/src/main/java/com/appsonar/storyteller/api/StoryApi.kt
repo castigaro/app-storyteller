@@ -1,7 +1,9 @@
 package com.appsonar.storyteller.api
 
 import android.content.Context
+import com.appsonar.common.llm.LlmRequestParams
 import com.appsonar.common.llm.ModelPricing
+import com.appsonar.common.llm.ModelSet
 import com.appsonar.common.llm.ProviderSettings
 import com.appsonar.storyteller.data.Message
 import com.appsonar.storyteller.data.Story
@@ -35,12 +37,20 @@ object StoryApi {
 
     private val JSON = "application/json".toMediaType()
 
-    private val client = OkHttpClient.Builder()
+    /** Obergrenze der sichtbaren Antwort; Denkphase regelt [LlmRequestParams]. */
+    private const val MAX_TOKENS = 1024
+
+    /** Für Tests ersetzbar (kurze Zeitlimits). */
+    internal var client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
     class ApiException(message: String) : IOException(message)
+
+    /** Für Tests überschreibbar (MockWebServer statt echter Anbieter-URLs). */
+    internal var anthropicUrl = "https://api.anthropic.com/v1/messages"
+    internal var openAiUrl = "https://api.openai.com/v1/chat/completions"
 
     private val SYSTEM_PROMPT = """
         Du bist ein interaktiver Geschichtenerzähler. Der allererste Beitrag
@@ -70,16 +80,31 @@ object StoryApi {
     /** Erzeugt den nächsten Erzähl-Abschnitt für die Geschichte. */
     suspend fun nextBeat(context: Context, story: Story): String =
         withContext(Dispatchers.IO) {
-            val config = ProviderSettings.activeConfig(context)
+            val config = ProviderSettings.activeConfig(context, ModelSet.AKTUELL)
                 ?: throw ApiException("Kein aktiver API-Key — in den Einstellungen hinterlegen oder aktivieren.")
             val history = trimmedHistory(story)
 
-            if (config.provider == ProviderSettings.PROVIDER_OPENAI) {
-                requestOpenAi(context, config.apiKey, config.model, history)
-            } else {
-                requestAnthropic(context, config.apiKey, config.model, history)
+            try {
+                if (config.provider == ProviderSettings.PROVIDER_OPENAI) {
+                    requestOpenAi(context, config.apiKey, config.model, history)
+                } else {
+                    requestAnthropic(context, config.apiKey, config.model, history)
+                }
+            } catch (e: ApiException) {
+                throw e
+            } catch (e: IOException) {
+                throw netzfehler(e)
             }
         }
+
+    /** Netzfehler im Klartext — die Oberfläche zeigt die Meldung direkt an. */
+    private fun netzfehler(e: IOException) = ApiException(
+        when (e) {
+            is java.net.UnknownHostException -> "Keine Internetverbindung — der KI-Dienst ist nicht erreichbar."
+            is java.net.SocketTimeoutException -> "Die KI hat nicht rechtzeitig geantwortet (Zeitüberschreitung)."
+            else -> "Die Verbindung zum KI-Dienst ist abgebrochen."
+        },
+    )
 
     /** Bucht die geschätzten Kosten eines Aufrufs auf den Zähler des Anbieters. */
     private fun trackCost(
@@ -110,7 +135,7 @@ object StoryApi {
     ): String {
         val body = JSONObject().apply {
             put("model", model)
-            put("max_tokens", 1024)
+            LlmRequestParams.applyAnthropic(this, model, MAX_TOKENS)
             put("system", SYSTEM_PROMPT)
             put("messages", JSONArray().also { arr ->
                 history.forEach { msg ->
@@ -123,7 +148,7 @@ object StoryApi {
         }
 
         val request = Request.Builder()
-            .url("https://api.anthropic.com/v1/messages")
+            .url(anthropicUrl)
             .header("x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01")
             .post(body.toString().toRequestBody(JSON))
@@ -164,7 +189,7 @@ object StoryApi {
     ): String {
         val body = JSONObject().apply {
             put("model", model)
-            put("max_tokens", 1024)
+            LlmRequestParams.applyOpenAi(this, model, MAX_TOKENS)
             put("messages", JSONArray().also { arr ->
                 arr.put(JSONObject().apply {
                     put("role", "system")
@@ -180,7 +205,7 @@ object StoryApi {
         }
 
         val request = Request.Builder()
-            .url("https://api.openai.com/v1/chat/completions")
+            .url(openAiUrl)
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody(JSON))
             .build()
@@ -198,9 +223,12 @@ object StoryApi {
                     outputTokens = usage.optLong("completion_tokens", 0L),
                 )
             }
-            return json
+            val message = json
                 .getJSONArray("choices").getJSONObject(0)
-                .getJSONObject("message").getString("content").trim()
+                .getJSONObject("message")
+            val text = if (message.isNull("content")) "" else message.getString("content").trim()
+            if (text.isEmpty()) throw ApiException("Leere Antwort vom Modell.")
+            return text
         }
     }
 
