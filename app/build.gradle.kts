@@ -11,8 +11,8 @@ android {
         applicationId = "com.appsonar.storyteller"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.3.1"
+        versionCode = 8
+        versionName = "1.3.2"
     }
 
     // Keystore und Passwort kommen aus GitHub-Secrets (siehe build.yml).
