@@ -80,7 +80,7 @@ object StoryApi {
     /** Erzeugt den nächsten Erzähl-Abschnitt für die Geschichte. */
     suspend fun nextBeat(context: Context, story: Story): String =
         withContext(Dispatchers.IO) {
-            val config = ProviderSettings.activeConfig(context, ModelSet.AKTUELL)
+            val config = ProviderSettings.activeConfig(context, ModelSet.CURRENT)
                 ?: throw ApiException("Kein aktiver API-Key — in den Einstellungen hinterlegen oder aktivieren.")
             val history = trimmedHistory(story)
 
@@ -93,14 +93,14 @@ object StoryApi {
             } catch (e: ApiException) {
                 throw e
             } catch (e: IOException) {
-                throw netzfehler(e)
+                throw networkError(e)
             }
         }
 
-    /** Netzfehler im Klartext — die Oberfläche zeigt die Meldung direkt an. */
-    private fun netzfehler(e: IOException) = ApiException(
+    /** Netzfehler im Klartext – die Oberfläche zeigt die Meldung direkt an. */
+    private fun networkError(e: IOException) = ApiException(
         when (e) {
-            is java.net.UnknownHostException -> "Keine Internetverbindung — der KI-Dienst ist nicht erreichbar."
+            is java.net.UnknownHostException -> "Keine Internetverbindung – der KI-Dienst ist nicht erreichbar."
             is java.net.SocketTimeoutException -> "Die KI hat nicht rechtzeitig geantwortet (Zeitüberschreitung)."
             else -> "Die Verbindung zum KI-Dienst ist abgebrochen."
         },
